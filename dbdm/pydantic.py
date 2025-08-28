@@ -5,17 +5,17 @@ from typing import Optional, Type
 import pydantic  # noqa: F401 # type: ignore
 import sqlalchemy as sa
 
-from .common import ModelDB, OrderBy, _CreateDM, _DeleteDM, _GetDM, _SaveDM, _UpdateDM
+from .common import ModelDB, OrderBy, _CreateDbDm, _DeleteDbDm, _GetDbDm, _SaveDbDm, _UpdateDbDm
 
 
 __all__ = [
     "OrderBy",
-    "GetDM",
-    "CreateDM",
-    "SaveDM",
-    "UpdateDM",
-    "DeleteDM",
-    "DM",
+    "GetDbDm",
+    "CreateDbDm",
+    "SaveDbDm",
+    "UpdateDbDm",
+    "DeleteDbDm",
+    "DbDm",
 ]
 
 
@@ -23,7 +23,7 @@ class _object:
     pass
 
 
-class GetDM(_GetDM, skip_checks=True):
+class GetDbDm(_GetDbDm, skip_checks=True):
     @classmethod
     def _from_db(
         cls,
@@ -50,13 +50,13 @@ class GetDM(_GetDM, skip_checks=True):
         return (model_out or cls.model).model_validate(obj, from_attributes=True)
 
 
-class CreateDM(_CreateDM, skip_checks=True):
+class CreateDbDm(_CreateDbDm, skip_checks=True):
     @classmethod
     def _get_values_for_create_query(cls, model) -> dict:
         return model.model_dump(include=typing.cast(list[str], cls._fields_create))
 
 
-class SaveDM(_SaveDM, skip_checks=True):
+class SaveDbDm(_SaveDbDm, skip_checks=True):
     @classmethod
     def _get_values_for_save_query(cls, model) -> dict:
         if isinstance(model, typing.cast(Type, cls.model_create)):
@@ -64,13 +64,13 @@ class SaveDM(_SaveDM, skip_checks=True):
         return model.model_dump(include=typing.cast(list[str], cls._fields_save))
 
 
-class UpdateDM(_UpdateDM, skip_checks=True):
+class UpdateDbDm(_UpdateDbDm, skip_checks=True):
     @classmethod
     def _get_values_for_update_query(cls, model) -> dict:
         return model.model_dump(include=typing.cast(list[str], cls._fields_update), exclude_unset=True)
 
 
-class DeleteDM(_DeleteDM, skip_checks=True): ...
+class DeleteDbDm(_DeleteDbDm, skip_checks=True): ...
 
 
-class DM(GetDM, CreateDM, SaveDM, UpdateDM, DeleteDM, skip_checks=True): ...
+class DbDm(GetDbDm, CreateDbDm, SaveDbDm, UpdateDbDm, DeleteDbDm, skip_checks=True): ...

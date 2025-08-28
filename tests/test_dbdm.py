@@ -14,37 +14,37 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from dbdm import NotFoundError, bind_engine
 
 
-class BaseDB(DeclarativeBase):
+class BaseDb(DeclarativeBase):
     pass
 
 
-class ParentDB(BaseDB):
+class ParentDb(BaseDb):
     __tablename__ = "parents"
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     name: Mapped[str]
     data: Mapped[str]
-    children = relationship("ChildDB", uselist=True, viewonly=True)
+    children = relationship("ChildDb", uselist=True, viewonly=True)
 
 
-class ChildDB(BaseDB):
+class ChildDb(BaseDb):
     __tablename__ = "children"
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     name: Mapped[str]
     parent_id: Mapped[int] = mapped_column(sa.ForeignKey("parents.id"))
-    parent = relationship("ParentDB", uselist=False, viewonly=True)
+    parent = relationship("ParentDb", uselist=False, viewonly=True)
 
 
 @pytest_asyncio.fixture
 async def create_all(engine):
     async with engine.begin() as conn:
-        await conn.run_sync(BaseDB.metadata.create_all)
+        await conn.run_sync(BaseDb.metadata.create_all)
 
 
 @pytest.mark.asyncio
 async def test_cwtch(engine, create_all):
-    from dbdm.cwtch import DM
+    from dbdm.cwtch import DbDm
 
     @dataclass(handle_circular_refs=True)
     class Parent:
@@ -98,8 +98,8 @@ async def test_cwtch(engine, create_all):
 
     bind_engine(engine)
 
-    class ParentDM(DM):
-        model_db: Type[DeclarativeBase] = ParentDB
+    class ParentDbDm(DbDm):
+        model_db: Type[DeclarativeBase] = ParentDb
         model = Parent
         model_create = Parent.Create
         model_save = Parent.Save
@@ -108,18 +108,18 @@ async def test_cwtch(engine, create_all):
         index_elements = ["id"]
         joinedload = {"children": lambda m: sa.orm.joinedload(m.children)}
 
-    total, parents = await ParentDM.get_many()
+    total, parents = await ParentDbDm.get_many()
     assert total == 0
     assert parents == []
 
     for i in range(1, 5):
-        parent = cast(Parent, await ParentDM.create(Parent.Create(name=f"Parent_{i}", data="data"), returning=True))
+        parent = cast(Parent, await ParentDbDm.create(Parent.Create(name=f"Parent_{i}", data="data"), returning=True))
         assert parent.id == i
         assert parent.name == f"Parent_{i}"
         assert parent.data == "data"
         assert parent.children == UNSET
 
-    total, parents = await ParentDM.get_many()
+    total, parents = await ParentDbDm.get_many()
     assert total == 4
     assert parents == [
         Parent(id=1, name="Parent_1", data="data"),
@@ -128,65 +128,65 @@ async def test_cwtch(engine, create_all):
         Parent(id=4, name="Parent_4", data="data"),
     ]
 
-    total, parents = await ParentDM.get_many(page_size=1)
+    total, parents = await ParentDbDm.get_many(page_size=1)
     assert total == 4
     assert parents == [
         Parent(id=1, name="Parent_1", data="data"),
     ]
 
-    total, parents = await ParentDM.get_many(page_size=1, page=2)
+    total, parents = await ParentDbDm.get_many(page_size=1, page=2)
     assert total == 4
     assert parents == [
         Parent(id=2, name="Parent_2", data="data"),
     ]
 
-    total, parents = await ParentDM.get_many(flt=ParentDM.model_db.name == "Parent_2")
+    total, parents = await ParentDbDm.get_many(flt=ParentDbDm.model_db.name == "Parent_2")
     assert total == 1
     assert parents == [
         Parent(id=2, name="Parent_2", data="data"),
     ]
 
-    parent = cast(Parent, await ParentDM.get(1))
+    parent = cast(Parent, await ParentDbDm.get(1))
     assert parent.id == 1
     assert parent.name == "Parent_1"
     assert parent.data == "data"
     assert parent.children == UNSET
 
-    assert await ParentDM.get(999) is None
-    with pytest.raises(NotFoundError, match=re.escape(r"item with (ParentDB.id)=(999) not found")):
-        await ParentDM.get(999, raise_not_found=True)
+    assert await ParentDbDm.get(999) is None
+    with pytest.raises(NotFoundError, match=re.escape(r"item with (ParentDb.id)=(999) not found")):
+        await ParentDbDm.get(999, raise_not_found=True)
 
-    parent = cast(Parent, await ParentDM.get(1, joinedload={"children": True}))
+    parent = cast(Parent, await ParentDbDm.get(1, joinedload={"children": True}))
     assert parent.id == 1
     assert parent.name == "Parent_1"
     assert parent.data == "data"
     assert parent.children == []
 
     parent.name = "Parent_1.1"
-    parent = cast(Parent, await ParentDM.save(parent.Save(), returning=True))
+    parent = cast(Parent, await ParentDbDm.save(parent.Save(), returning=True))
     assert parent.id == 1
     assert parent.name == "Parent_1.1"
     assert parent.data == "data"
     assert parent.children == UNSET
 
-    parent = cast(Parent, await ParentDM.update(Parent.Update(id=1, data="new data"), key="id", returning=True))
+    parent = cast(Parent, await ParentDbDm.update(Parent.Update(id=1, data="new data"), key="id", returning=True))
     assert parent.id == 1
     assert parent.name == "Parent_1.1"
     assert parent.data == "new data"
     assert parent.children == UNSET
 
-    await ParentDM.delete(4)
-    assert await ParentDM.get(4) is None
-    await ParentDM.delete(4)
-    with pytest.raises(NotFoundError, match=re.escape(r"item with (ParentDB.id)=(4) not found")):
-        await ParentDM.delete(4, raise_not_found=True)
+    await ParentDbDm.delete(4)
+    assert await ParentDbDm.get(4) is None
+    await ParentDbDm.delete(4)
+    with pytest.raises(NotFoundError, match=re.escape(r"item with (ParentDb.id)=(4) not found")):
+        await ParentDbDm.delete(4, raise_not_found=True)
 
-    parent = cast(Parent, await ParentDM.delete(3, returning=True))
+    parent = cast(Parent, await ParentDbDm.delete(3, returning=True))
     assert parent.id == 3
-    assert await ParentDM.get(3) is None
+    assert await ParentDbDm.get(3) is None
 
-    class ChildDM(DM):
-        model_db: Type[DeclarativeBase] = ChildDB
+    class ChildDbDm(DbDm):
+        model_db: Type[DeclarativeBase] = ChildDb
         model = Child
         model_create = Child.Create
         model_save = Child.Save
@@ -196,25 +196,25 @@ async def test_cwtch(engine, create_all):
         joinedload = {"parent": lambda m: sa.orm.joinedload(m.parent)}
 
     for i in range(1, 3):
-        child = cast(Child, await ChildDM.create(Child.Create(name=f"Child_{i}", parent_id=i), returning=True))
+        child = cast(Child, await ChildDbDm.create(Child.Create(name=f"Child_{i}", parent_id=i), returning=True))
         assert child.id == i
         assert child.name == f"Child_{i}"
         assert child.parent_id == i
         assert child.parent == UNSET
 
-    child = cast(Child, await ChildDM.get(1))
+    child = cast(Child, await ChildDbDm.get(1))
     assert child.id == 1
     assert child.name == "Child_1"
     assert child.parent_id == 1
     assert child.parent == UNSET
 
-    parent = cast(Parent, await ParentDM.get(1, joinedload={"children": True}))
+    parent = cast(Parent, await ParentDbDm.get(1, joinedload={"children": True}))
     assert parent.children == [Child(id=1, name="Child_1", parent_id=1, parent=UNSET)]
 
 
 @pytest.mark.asyncio
 async def test_pydantic(engine, create_all):
-    from dbdm.pydantic import DM
+    from dbdm.pydantic import DbDm
 
     class Parent(BaseModel):
         id: int
@@ -260,8 +260,8 @@ async def test_pydantic(engine, create_all):
 
     bind_engine(engine)
 
-    class ParentDM(DM):
-        model_db: Type[DeclarativeBase] = ParentDB
+    class ParentDbDm(DbDm):
+        model_db: Type[DeclarativeBase] = ParentDb
         model = Parent
         model_create = ParentCreate
         model_save = ParentSave
@@ -287,18 +287,18 @@ async def test_pydantic(engine, create_all):
                 return res
             return super()._make_from_db_data(db_item, row=row, joinedload=joinedload)
 
-    total, parents = await ParentDM.get_many()
+    total, parents = await ParentDbDm.get_many()
     assert total == 0
     assert parents == []
 
     for i in range(1, 5):
-        parent = cast(Parent, await ParentDM.create(ParentCreate(name=f"Parent_{i}", data="data"), returning=True))
+        parent = cast(Parent, await ParentDbDm.create(ParentCreate(name=f"Parent_{i}", data="data"), returning=True))
         assert parent.id == i
         assert parent.name == f"Parent_{i}"
         assert parent.data == "data"
         assert parent.children is None
 
-    total, parents = await ParentDM.get_many()
+    total, parents = await ParentDbDm.get_many()
     assert total == 4
     assert parents == [
         Parent(id=1, name="Parent_1", data="data"),
@@ -307,65 +307,67 @@ async def test_pydantic(engine, create_all):
         Parent(id=4, name="Parent_4", data="data"),
     ]
 
-    total, parents = await ParentDM.get_many(page_size=1)
+    total, parents = await ParentDbDm.get_many(page_size=1)
     assert total == 4
     assert parents == [
         Parent(id=1, name="Parent_1", data="data"),
     ]
 
-    total, parents = await ParentDM.get_many(page_size=1, page=2)
+    total, parents = await ParentDbDm.get_many(page_size=1, page=2)
     assert total == 4
     assert parents == [
         Parent(id=2, name="Parent_2", data="data"),
     ]
 
-    total, parents = await ParentDM.get_many(flt=ParentDM.model_db.name == "Parent_2")
+    total, parents = await ParentDbDm.get_many(flt=ParentDbDm.model_db.name == "Parent_2")
     assert total == 1
     assert parents == [
         Parent(id=2, name="Parent_2", data="data"),
     ]
 
-    parent = cast(Parent, await ParentDM.get(1))
+    parent = cast(Parent, await ParentDbDm.get(1))
     assert parent.id == 1
     assert parent.name == "Parent_1"
     assert parent.data == "data"
     assert parent.children is None
 
-    assert await ParentDM.get(999) is None
-    with pytest.raises(NotFoundError, match=re.escape(r"item with (ParentDB.id)=(999) not found")):
-        await ParentDM.get(999, raise_not_found=True)
+    assert await ParentDbDm.get(999) is None
+    with pytest.raises(NotFoundError, match=re.escape(r"item with (ParentDb.id)=(999) not found")):
+        await ParentDbDm.get(999, raise_not_found=True)
 
-    parent = cast(Parent, await ParentDM.get(1, joinedload={"children": True}))
+    parent = cast(Parent, await ParentDbDm.get(1, joinedload={"children": True}))
     assert parent.id == 1
     assert parent.name == "Parent_1"
     assert parent.data == "data"
     assert parent.children == []
 
     parent.name = "Parent_1.1"
-    parent = cast(Parent, await ParentDM.save(ParentSave.model_validate(parent, from_attributes=True), returning=True))
+    parent = cast(
+        Parent, await ParentDbDm.save(ParentSave.model_validate(parent, from_attributes=True), returning=True)
+    )
     assert parent.id == 1
     assert parent.name == "Parent_1.1"
     assert parent.data == "data"
     assert parent.children is None
 
-    parent = cast(Parent, await ParentDM.update(ParentUpdate(id=1, data="new data"), key="id", returning=True))
+    parent = cast(Parent, await ParentDbDm.update(ParentUpdate(id=1, data="new data"), key="id", returning=True))
     assert parent.id == 1
     assert parent.name == "Parent_1.1"
     assert parent.data == "new data"
     assert parent.children is None
 
-    await ParentDM.delete(4)
-    assert await ParentDM.get(4) is None
-    await ParentDM.delete(4)
-    with pytest.raises(NotFoundError, match=re.escape(r"item with (ParentDB.id)=(4) not found")):
-        await ParentDM.delete(4, raise_not_found=True)
+    await ParentDbDm.delete(4)
+    assert await ParentDbDm.get(4) is None
+    await ParentDbDm.delete(4)
+    with pytest.raises(NotFoundError, match=re.escape(r"item with (ParentDb.id)=(4) not found")):
+        await ParentDbDm.delete(4, raise_not_found=True)
 
-    parent = cast(Parent, await ParentDM.delete(3, returning=True))
+    parent = cast(Parent, await ParentDbDm.delete(3, returning=True))
     assert parent.id == 3
-    assert await ParentDM.get(3) is None
+    assert await ParentDbDm.get(3) is None
 
-    class ChildDM(DM):
-        model_db: Type[DeclarativeBase] = ChildDB
+    class ChildDbDm(DbDm):
+        model_db: Type[DeclarativeBase] = ChildDb
         model = Child
         model_create = ChildCreate
         model_save = ChildSave
@@ -375,17 +377,17 @@ async def test_pydantic(engine, create_all):
         joinedload = {"parent": lambda m: sa.orm.joinedload(m.parent)}
 
     for i in range(1, 3):
-        child = cast(Child, await ChildDM.create(ChildCreate(name=f"Child_{i}", parent_id=i), returning=True))
+        child = cast(Child, await ChildDbDm.create(ChildCreate(name=f"Child_{i}", parent_id=i), returning=True))
         assert child.id == i
         assert child.name == f"Child_{i}"
         assert child.parent_id == i
         assert child.parent is None
 
-    child = cast(Child, await ChildDM.get(1))
+    child = cast(Child, await ChildDbDm.get(1))
     assert child.id == 1
     assert child.name == "Child_1"
     assert child.parent_id == 1
     assert child.parent is None
 
-    parent = cast(Parent, await ParentDM.get(1, joinedload={"children": True}))
+    parent = cast(Parent, await ParentDbDm.get(1, joinedload={"children": True}))
     assert parent.children == [Child(id=1, name="Child_1", parent_id=1)]

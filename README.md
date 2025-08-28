@@ -1,4 +1,4 @@
-# DBDM [wip]
+# DBDbDm [wip]
 
 
 ## Examples
@@ -13,7 +13,8 @@ from cwtch.types import UNSET, Unset
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from dbdm import DM, NotFoundError, bind_engine
+from dbdm import NotFoundError, bind_engine
+from dbdm.cwtch import DbDm
 
 
 class BaseDB(DeclarativeBase):
@@ -99,7 +100,7 @@ class ChildUpdate:
 resolve_types(Parent, globals(), locals())
 
 
-class ParentDM(DM):
+class ParentDbDm(DbDm):
     model_db = ParentDB
     model = Parent
     model_create = Parent.Create
@@ -110,7 +111,7 @@ class ParentDM(DM):
     joinedload = {"children": lambda m: sa.orm.joinedload(m.children)}
 
 
-class ChildDM(DM):
+class ChildDbDm(DbDm):
     model_db = ChildDB
     model = Child
     model_create = Child.Create
@@ -121,12 +122,6 @@ class ChildDM(DM):
     joinedload = {"parent": lambda m: sa.orm.joinedload(m.parent)}
 
 
-@pytest_asyncio.fixture
-async def create_all(engine):
-    async with engine.begin() as conn:
-        await conn.run_sync(BaseDB.metadata.create_all)
-
-
 async def example(engine):
     engine = create_async_engine(...)
 
@@ -135,34 +130,34 @@ async def example(engine):
 
     bind_engine(engine)
 
-    parent = await ParentDM.create(Parent.Create(name=f"Parent_{i}", data="data"))
+    parent = await ParentDbDm.create(Parent.Create(name=f"Parent_{i}", data="data"))
 
     # parents: list[Parent]
-    total, parents = await ParentDM.get_many()
+    total, parents = await ParentDbDm.get_many()
 
     # parents: list[Parent]
-    total, parents = await ParentDM.get_many(page_size=1)
+    total, parents = await ParentDbDm.get_many(page_size=1)
 
     # parents: list[Parent]
-    total, parents = await ParentDM.get_many(page_size=1, page=2)
+    total, parents = await ParentDbDm.get_many(page_size=1, page=2)
 
     # parent: Parent
-    parent = await ParentDM.get(1)
+    parent = await ParentDbDm.get(1)
 
     # parent: Parent
-    parent = await ParentDM.get(1, joinedload={"children": True})
+    parent = await ParentDbDm.get(1, joinedload={"children": True})
 
     # parent: Parent
-    parent = await ParentDM.save(parent.Save())
+    parent = await ParentDbDm.save(parent.Save())
 
     # parent: Parent
-    parent = await ParentDM.update(Parent.Update(id=1, data="new data"), key="id")
+    parent = await ParentDbDm.update(Parent.Update(id=1, data="new data"), key="id")
 
-    await ParentDM.delete(1)
+    await ParentDbDm.delete(1)
 
     # child : Child 
-    child = await ChildDM.create(Child.Create(name=f"Child_{i}", parent_id=i))
+    child = await ChildDbDm.create(Child.Create(name=f"Child_{i}", parent_id=i))
 
     # parent: Parent
-    parent = await ParentDM.get(1, joinedload={"children": True})
+    parent = await ParentDbDm.get(1, joinedload={"children": True})
 ```

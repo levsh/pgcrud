@@ -9,16 +9,16 @@ from typing import Any, AsyncIterator, Callable, Literal, Never, Optional, Proto
 
 import sqlalchemy as sa
 
-from sqlalchemy import delete, func, literal, select, union_all, update
+from sqlalchemy import delete, exc, func, literal, select, union_all, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, aliased
+from sqlalchemy.sql.elements import BinaryExpression
 
 
 __all__ = [
-    "DMError",
+    "DbDmError",
     "AlreadyExistsError",
-    "BadParamsError",
     "NotFoundError",
     "OrderBy",
     "bind_engine",
@@ -27,26 +27,14 @@ __all__ = [
 
 
 _conn: dict[Optional[str], ContextVar] = {}
-_engine: dict[Optional[str], sa.ext.asyncio.AsyncEngine] = {}
+_engine: dict[Optional[str], AsyncEngine] = {}
 
 
-class DMError(Exception):
+class DbDmError(Exception):
     pass
 
 
-class BadParamsError(DMError):
-    def __init__(self, message: str, param: Optional[str] = None):
-        self.message = message
-        self.param = param
-
-    def __str__(self):
-        return self.message
-
-    def __repr__(self):
-        return self.__str__()
-
-
-class NotFoundError(DMError):
+class NotFoundError(DbDmError):
     def __init__(self, key, value):
         self.key = key
         self.value = value
@@ -55,7 +43,7 @@ class NotFoundError(DMError):
         return f"item with ({self.key})=({self.value}) not found"
 
 
-class AlreadyExistsError(DMError):
+class AlreadyExistsError(DbDmError):
     def __init__(self, key, value):
         self.key = key
         self.value = value
@@ -70,15 +58,15 @@ class OrderBy:
     order: Literal["asc", "desc"] = "asc"
 
 
-def bind_engine(engine: sa.ext.asyncio.AsyncEngine, name: Optional[str] = None):
+def bind_engine(engine: AsyncEngine, name: Optional[str] = None):
     if engine.dialect.name != "postgresql":
-        raise DMError("only 'postgresql' dialect is supported")
+        raise DbDmError("only the 'postgresql' dialect is supported")
     _engine[name] = engine
     _conn[name] = ContextVar("conn", default=None)
 
 
 @asynccontextmanager
-async def transaction(engine_name: Optional[str] = None) -> AsyncIterator[sa.ext.asyncio.AsyncConnection]:
+async def transaction(engine_name: Optional[str] = None) -> AsyncIterator[AsyncConnection]:
     if (conn := _conn[engine_name].get()) is None:
         async with _engine[engine_name].connect() as conn:
             async with conn.begin():
@@ -92,7 +80,7 @@ async def transaction(engine_name: Optional[str] = None) -> AsyncIterator[sa.ext
 
 
 @asynccontextmanager
-async def get_conn(engine_name: Optional[str] = None) -> AsyncIterator[sa.ext.asyncio.AsyncConnection]:
+async def get_conn(engine_name: Optional[str] = None) -> AsyncIterator[AsyncConnection]:
     if (conn := _conn[engine_name].get()) is None:
         async with _engine[engine_name].connect() as conn:
             async with conn.begin():
@@ -102,7 +90,7 @@ async def get_conn(engine_name: Optional[str] = None) -> AsyncIterator[sa.ext.as
 
 
 @asynccontextmanager
-async def get_sess(engine_name: Optional[str] = None):
+async def get_sess(engine_name: Optional[str] = None) -> AsyncIterator[AsyncSession]:
     async with get_conn(engine_name=engine_name) as conn:
         async_session = async_sessionmaker(conn, expire_on_commit=False)
         async with async_session() as sess:
@@ -111,7 +99,7 @@ async def get_sess(engine_name: Optional[str] = None):
 
 
 def _raise_exc(e: Exception) -> Never:
-    if isinstance(e, sa.exc.IntegrityError):
+    if isinstance(e, exc.IntegrityError):
         detail_match = re.match(r".*\nDETAIL:\s*(?P<text>.*)$", e.orig.args[0])  # type: ignore
         if detail_match:
             text = detail_match.groupdict()["text"].strip()
@@ -146,7 +134,7 @@ class _BaseProtocol(Protocol):
     @classmethod
     def _from_db(
         cls,
-        item: sa.Row | ModelDB,
+        item: sa.Row | ModelDB,  # type: ignore
         data: Optional[dict] = None,
         exclude: Optional[list] = None,
         suffix: Optional[str] = None,
@@ -170,7 +158,7 @@ class _BaseProtocol(Protocol):
     @classmethod
     async def get_many(
         cls,
-        flt: Optional[sa.sql.elements.BinaryExpression] = None,
+        flt: Optional[BinaryExpression] = None,
         page: Optional[int] = None,
         page_size: Optional[int] = None,
         order_by: Optional[list[OrderBy | str] | OrderBy | str] = None,
@@ -193,8 +181,8 @@ class _Meta(typing._ProtocolMeta):
 
             all_bases = get_all_bases(bases)
 
-            if _GetDM not in all_bases:
-                raise TypeError("Any DM class should be subclassed from GetDM class")
+            if _GetDbDm not in all_bases:
+                raise TypeError("Any DbDm class should be subclassed from GetDbDm class")
 
             if (model_db := ns.get("model_db")) is None:
                 raise ValueError("'model_db' field is required")
@@ -208,7 +196,7 @@ class _Meta(typing._ProtocolMeta):
             ):
                 raise ValueError("'model' is not a valid model")
 
-            if _CreateDM in all_bases or _SaveDM in all_bases:
+            if _CreateDbDm in all_bases or _SaveDbDm in all_bases:
                 if (model_create := ns.get("model_create")) is None:
                     raise ValueError("'model_create' field is required")
                 if (
@@ -222,9 +210,9 @@ class _Meta(typing._ProtocolMeta):
                     or set()
                 )
                 if not ns["_fields_create"]:
-                    raise DMError("model_create does not contain valid fields")
+                    raise DbDmError("model_create does not contain valid fields")
 
-            if _SaveDM in all_bases:
+            if _SaveDbDm in all_bases:
                 if (model_save := ns.get("model_save")) is None:
                     raise ValueError("'model_save' field is required")
                 if (
@@ -238,9 +226,9 @@ class _Meta(typing._ProtocolMeta):
                     or set()
                 )
                 if not ns["_fields_save"]:
-                    raise DMError("model_save does not contain valid fields")
+                    raise DbDmError("model_save does not contain valid fields")
 
-            if _UpdateDM in all_bases:
+            if _UpdateDbDm in all_bases:
                 if (model_update := ns.get("model_update")) is None:
                     raise ValueError("'model_update' field is required")
                 if (
@@ -254,12 +242,12 @@ class _Meta(typing._ProtocolMeta):
                     or set()
                 )
                 if not ns["_fields_update"]:
-                    raise DMError("model_update does not contain valid fields")
+                    raise DbDmError("model_update does not contain valid fields")
 
         return super().__new__(cls, name, bases, ns)
 
 
-class _GetDM(_BaseProtocol, metaclass=_Meta, skip_checks=True):
+class _GetDbDm(_BaseProtocol, metaclass=_Meta, skip_checks=True):
     engine_name: Optional[str] = None
 
     model_db: Type[DeclarativeBase] = typing.cast(Type[DeclarativeBase], None)
@@ -269,6 +257,12 @@ class _GetDM(_BaseProtocol, metaclass=_Meta, skip_checks=True):
     order_by: Optional[list[OrderBy | str | Callable] | OrderBy | str | Callable] = None
 
     joinedload: dict = {}
+
+    # @classmethod
+    # @asynccontextmanager
+    # async def get_conn(cls, engine_name: Optional[str]) -> AsyncIterator[AsyncConnection]:
+    #     async with get_conn(engine_name=engine_name) as conn:
+    #         yield conn
 
     @classmethod
     async def _execute(cls, query) -> sa.ResultProxy:
@@ -302,7 +296,7 @@ class _GetDM(_BaseProtocol, metaclass=_Meta, skip_checks=True):
         if key is None:
             key = cls.key
         if key is None:
-            raise ValueError("key is None")
+            raise DbDmError("key is None")
         if isinstance(key, str):
             key = getattr(cls.model_db, key)
         return key
@@ -327,7 +321,7 @@ class _GetDM(_BaseProtocol, metaclass=_Meta, skip_checks=True):
                     x = OrderBy(by=x)
                 if isinstance(x.by, str):
                     if getattr(c, x.by, None) is None:
-                        raise BadParamsError(f"invalid order_by '{x.by}'", param=f"{x.by}")
+                        raise DbDmError(f"invalid order_by '{x.by}'")
                     x.by = getattr(c, x.by)
                 _order_by[i] = getattr(sa, x.order)(x.by)
         return typing.cast(list, _order_by)
@@ -380,7 +374,7 @@ class _GetDM(_BaseProtocol, metaclass=_Meta, skip_checks=True):
     @classmethod
     def _make_get_many_query(
         cls,
-        flt: Optional[sa.sql.elements.BinaryExpression] = None,
+        flt: Optional[BinaryExpression] = None,
         order_by: Optional[list[OrderBy | str] | OrderBy | str] = None,
         **kwds,
     ) -> sa.sql.Select:
@@ -393,7 +387,7 @@ class _GetDM(_BaseProtocol, metaclass=_Meta, skip_checks=True):
     @classmethod
     async def get_many(
         cls,
-        flt: Optional[sa.sql.elements.BinaryExpression] = None,
+        flt: Optional[BinaryExpression] = None,
         page: Optional[int] = None,
         page_size: Optional[int] = None,
         order_by: Optional[list[OrderBy | str] | OrderBy | str] = None,
@@ -455,7 +449,7 @@ class _GetDM(_BaseProtocol, metaclass=_Meta, skip_checks=True):
             ]
 
 
-class _CreateDM(_BaseProtocol, metaclass=_Meta, skip_checks=True):
+class _CreateDbDm(_BaseProtocol, metaclass=_Meta, skip_checks=True):
     model_create: Type = typing.cast(Type, None)
 
     index_elements: Optional[list] = None
@@ -466,7 +460,11 @@ class _CreateDM(_BaseProtocol, metaclass=_Meta, skip_checks=True):
     def _get_values_for_create_query(cls, model) -> dict: ...
 
     @classmethod
-    def _make_create_query(cls, model, returning: Optional[bool] = None) -> sa.sql.Insert:
+    def _make_create_query(
+        cls,
+        model,
+        returning: Optional[bool] = None,
+    ) -> sa.sql.Insert:
         model_db = cls.model_db
         query = insert(model_db).values(cls._get_values_for_create_query(model))
         if returning:
@@ -478,7 +476,7 @@ class _CreateDM(_BaseProtocol, metaclass=_Meta, skip_checks=True):
         cls,
         model,
         model_out: Optional[Type] = None,
-        returning: bool = True,
+        returning: Optional[bool] = None,
     ):
         result = await cls._execute(cls._make_create_query(model, returning=returning))
         if returning:
@@ -487,7 +485,11 @@ class _CreateDM(_BaseProtocol, metaclass=_Meta, skip_checks=True):
             return cls._from_db(item, data=cls._make_from_db_data(item), model_out=model_out)
 
     @classmethod
-    def _make_create_many_query(cls, models: list, returning: bool | None = None) -> sa.sql.Insert:
+    def _make_create_many_query(
+        cls,
+        models: list,
+        returning: Optional[bool] = None,
+    ) -> sa.sql.Insert:
         model_db = cls.model_db
         query = insert(cls.model_db).values([cls._get_values_for_create_query(model) for model in models])
         if returning:
@@ -499,7 +501,7 @@ class _CreateDM(_BaseProtocol, metaclass=_Meta, skip_checks=True):
         cls,
         models: list,
         model_out: Optional[Type] = None,
-        returning: bool = True,
+        returning: Optional[bool] = None,
     ) -> list | None:
         if not models:
             return []
@@ -549,7 +551,7 @@ class _CreateDM(_BaseProtocol, metaclass=_Meta, skip_checks=True):
         return cls._from_db(item, data=cls._make_from_db_data(item), model_out=model_out)
 
 
-class _SaveDM(_CreateDM, metaclass=_Meta, skip_checks=True):
+class _SaveDbDm(_CreateDbDm, metaclass=_Meta, skip_checks=True):
     model_create: Type = typing.cast(Type, None)
     model_save: Type = typing.cast(Type, None)
 
@@ -594,7 +596,7 @@ class _SaveDM(_CreateDM, metaclass=_Meta, skip_checks=True):
         model,
         index_elements: Optional[list] = None,
         model_out: Optional[Type] = None,
-        returning: bool = True,
+        returning: Optional[bool] = None,
     ):
         result = await cls._execute(
             cls._make_save_query(
@@ -619,7 +621,7 @@ class _SaveDM(_CreateDM, metaclass=_Meta, skip_checks=True):
         query = insert(model_db).values([cls._get_values_for_save_query(model) for model in models])
         index_elements = index_elements or cls.index_elements
         if index_elements is None:
-            raise ValueError("index_elements is None")
+            raise DbDmError("index_elements is None")
         index_elements = list(map(lambda e: isinstance(e, str) and getattr(model_db, e) or e, index_elements))
         query = query.on_conflict_do_update(
             index_elements=index_elements,
@@ -635,7 +637,7 @@ class _SaveDM(_CreateDM, metaclass=_Meta, skip_checks=True):
         models: list,
         index_elements: Optional[list] = None,
         model_out: Optional[Type] = None,
-        returning: bool = True,
+        returning: Optional[bool] = None,
     ) -> list | None:
         if not models:
             return []
@@ -653,7 +655,7 @@ class _SaveDM(_CreateDM, metaclass=_Meta, skip_checks=True):
             return [from_db(item, data=make_from_db_data(item), model_out=model_out) for item in result.all()]
 
 
-class _UpdateDM(_CreateDM, metaclass=_Meta, skip_checks=True):
+class _UpdateDbDm(_CreateDbDm, metaclass=_Meta, skip_checks=True):
     model_update: Type = typing.cast(Type, None)
     _fields_update: set[str] = set()
 
@@ -661,7 +663,12 @@ class _UpdateDM(_CreateDM, metaclass=_Meta, skip_checks=True):
     def _get_values_for_update_query(cls, model) -> dict: ...
 
     @classmethod
-    def _make_update_query(cls, model, key: str, returning: Optional[bool] = None) -> sa.sql.Update:
+    def _make_update_query(
+        cls,
+        model,
+        key: str,
+        returning: Optional[bool] = None,
+    ) -> sa.sql.Update:
         model_db = cls.model_db
         query = (
             update(model_db)
@@ -680,7 +687,7 @@ class _UpdateDM(_CreateDM, metaclass=_Meta, skip_checks=True):
         key: str,
         raise_not_found: Optional[bool] = None,
         model_out: Optional[Type] = None,
-        returning: bool = True,
+        returning: Optional[bool] = None,
     ):
         result = await cls._execute(cls._make_update_query(model, key, returning=returning or raise_not_found))
         if raise_not_found and result.rowcount == 0:
@@ -697,7 +704,7 @@ class _UpdateDM(_CreateDM, metaclass=_Meta, skip_checks=True):
         models: list,
         key: str,
         model_out: Optional[Type] = None,
-        returning: bool = True,
+        returning: Optional[bool] = None,
     ) -> list | None:
         async with transaction():
             results = await gather(
@@ -707,9 +714,14 @@ class _UpdateDM(_CreateDM, metaclass=_Meta, skip_checks=True):
                 return typing.cast(list | None, results)
 
 
-class _DeleteDM(_CreateDM, metaclass=_Meta, skip_checks=True):
+class _DeleteDbDm(_CreateDbDm, metaclass=_Meta, skip_checks=True):
     @classmethod
-    def _make_delete_query(cls, key, key_value, returning: Optional[bool] = None):
+    def _make_delete_query(
+        cls,
+        key,
+        key_value,
+        returning: Optional[bool] = None,
+    ):
         query = delete(cls.model_db).where(key == key_value)
         if returning:
             query = query.returning(cls.model_db)
@@ -722,7 +734,7 @@ class _DeleteDM(_CreateDM, metaclass=_Meta, skip_checks=True):
         key=None,
         raise_not_found: Optional[bool] = None,
         model_out: Optional[Type] = None,
-        returning: bool = True,
+        returning: Optional[bool] = None,
     ):
         key = cls._get_key(key=key)
         result = await cls._execute(cls._make_delete_query(key, key_value, returning=returning))
