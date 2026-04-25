@@ -114,7 +114,7 @@ async def engine(postgres):
     ip = get_ip(postgres)
     engine = create_async_engine(
         f"postgresql+asyncpg://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{ip}/{POSTGRES_DB}",
-        echo=True,
+        # echo=True,
     )
     for _ in range(10):
         try:

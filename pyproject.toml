@@ -23,8 +23,9 @@ sqlalchemy = { version="^2", extras=["asyncio"] }
 
 [tool.poetry.group.test.dependencies]
 coverage = "*"
-cwtch = ">=0.10.0"
+cwtch = { path = "../cwtch/" }
 docker = "*"
+greenlet = "*"
 pydantic = "^2"
 pylint = "*"
 pytest = "*"

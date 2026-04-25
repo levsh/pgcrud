@@ -1,7 +1,7 @@
 import re
 import typing
 
-from asyncio import gather
+from asyncio import TaskGroup
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -26,8 +26,9 @@ __all__ = [
 ]
 
 
-_conn: dict[Optional[str], ContextVar] = {}
 _engine: dict[Optional[str], AsyncEngine] = {}
+_conn: dict[Optional[str], ContextVar] = {}
+_in_transaction: dict[Optional[str], ContextVar] = {}
 
 
 class DbDmError(Exception):
@@ -63,20 +64,29 @@ def bind_engine(engine: AsyncEngine, name: Optional[str] = None):
         raise DbDmError("only the 'postgresql' dialect is supported")
     _engine[name] = engine
     _conn[name] = ContextVar("conn", default=None)
+    _in_transaction[name] = ContextVar("transaction", default=False)
 
 
 @asynccontextmanager
 async def transaction(engine_name: Optional[str] = None) -> AsyncIterator[AsyncConnection]:
-    if (conn := _conn[engine_name].get()) is None:
-        async with _engine[engine_name].connect() as conn:
-            async with conn.begin():
-                _conn[engine_name].set(conn)
-                try:
-                    yield conn
-                finally:
-                    _conn[engine_name].set(None)
-    else:
-        yield conn
+    tr_token = _in_transaction[engine_name].set(True)
+    try:
+        if (conn := _conn[engine_name].get()) is None:
+            async with _engine[engine_name].connect() as conn:
+                async with conn.begin():
+                    conn_token = _conn[engine_name].set(conn)
+                    try:
+                        yield conn
+                    finally:
+                        _conn[engine_name].reset(conn_token)
+        else:
+            yield conn
+    finally:
+        _in_transaction[engine_name].reset(tr_token)
+
+
+def in_transaction(engine_name: Optional[str] = None) -> bool:
+    return _in_transaction[engine_name].get()
 
 
 @asynccontextmanager
@@ -258,15 +268,15 @@ class _GetDbDm(_BaseProtocol, metaclass=_Meta, skip_checks=True):
 
     joinedload: dict = {}
 
-    # @classmethod
-    # @asynccontextmanager
-    # async def get_conn(cls, engine_name: Optional[str]) -> AsyncIterator[AsyncConnection]:
-    #     async with get_conn(engine_name=engine_name) as conn:
-    #         yield conn
+    @classmethod
+    @asynccontextmanager
+    async def get_conn(cls, engine_name: Optional[str]) -> AsyncIterator[AsyncConnection]:
+        async with get_conn(engine_name=engine_name) as conn:
+            yield conn
 
     @classmethod
     async def _execute(cls, query) -> sa.ResultProxy:
-        async with get_conn(engine_name=cls.engine_name) as conn:
+        async with cls.get_conn(engine_name=cls.engine_name) as conn:
             try:
                 return await conn.execute(query)
             except Exception as e:
@@ -706,12 +716,17 @@ class _UpdateDbDm(_CreateDbDm, metaclass=_Meta, skip_checks=True):
         model_out: Optional[Type] = None,
         returning: Optional[bool] = None,
     ) -> list | None:
-        async with transaction():
-            results = await gather(
-                *[cls.update(model, key, model_out=model_out, returning=returning) for model in models]
-            )
+        if in_transaction(cls.engine_name):
+            results = [await cls.update(model, key, model_out=model_out, returning=returning) for model in models]
             if returning:
-                return typing.cast(list | None, results)
+                return results
+        else:
+            async with transaction(), TaskGroup() as tg:
+                tasks = [
+                    tg.create_task(cls.update(model, key, model_out=model_out, returning=returning)) for model in models
+                ]
+            if returning:
+                return typing.cast(list | None, [task.result() for task in tasks])
 
 
 class _DeleteDbDm(_CreateDbDm, metaclass=_Meta, skip_checks=True):
