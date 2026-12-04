@@ -1,163 +1,161 @@
-# DBDbDm [wip]
+# pgcrud
 
+Асинхронная библиотека для CRUD-операций с PostgreSQL на базе SQLAlchemy (async), asyncpg и Pydantic.
 
-## Examples
+Идея проекта: описать таблицу SQLAlchemy и Pydantic-схемы,
+а затем работать с данными через типизированный класс `CRUD` без ручного написания однотипных SQL/ORM-запросов.
+
+## Возможности
+
+- Асинхронные операции `create`, `get`, `get_many`, `update`, `delete`, `upsert` и batch-варианты.
+- Валидация входных/выходных данных через Pydantic-модели.
+- Поддержка `returning`, фильтров `where`, сортировки, пагинации (offset и keyset cursor).
+- Eager loading связей (`joinedload`) со стратегиями `joined` / `selectin`.
+- Транзакции и вложенные savepoint-транзакции через `pgcrud.db.transaction()`.
+- Блокировки строк (`FOR UPDATE` / `NOWAIT` / `SKIP LOCKED`) внутри транзакции.
+
+## Требования
+
+Python 3.12+, PostgreSQL.
+
+## Быстрый старт
 
 ```python
-from typing import ClassVar, Type
+import asyncio
 
-import sqlalchemy as sa
-
-from cwtch import dataclass, resolve_types, view
-from cwtch.types import UNSET, Unset
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from pydantic import BaseModel
+from sqlalchemy import String
 from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from dbdm import NotFoundError, bind_engine
-from dbdm.cwtch import DbDm
+from pgcrud import CRUD
+from pgcrud.db import bind_engine
 
 
-class BaseDB(DeclarativeBase):
+class Base(DeclarativeBase):
     pass
 
 
-class ParentDB(BaseDB):
-    __tablename__ = "parents"
+class UserTable(Base):
+    __tablename__ = "users"
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    name: Mapped[str]
-    data: Mapped[str]
-    children = relationship("ChildDB", uselist=True, viewonly=True)
+    email: Mapped[str] = mapped_column(String(100), unique=True)
+    name: Mapped[str] = mapped_column(String(100), default="")
 
 
-class ChildDB(BaseDB):
-    __tablename__ = "children"
-
-    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    name: Mapped[str]
-    parent_id: Mapped[int] = mapped_column(sa.ForeignKey("parents.id"))
-    parent = relationship("ParentDB", uselist=False, viewonly=True)
+class UserCreate(BaseModel):
+    email: str
+    name: str = ""
 
 
-@dataclass(handle_circular_refs=True)
-class Parent:
+class UserUpdate(BaseModel):
     id: int
-    name: str
-    data: str
-    children: Unset[list["Child"]] = UNSET
-
-    # Parent views
-    Create: ClassVar[Type["ParentCreate"]]
-    Save: ClassVar[Type["ParentSave"]]
-    Update: ClassVar[Type["ParentUpdate"]]
+    email: str | None = None
+    name: str | None = None
 
 
-@view(Parent, "Create", exclude=["id", "children"])
-class ParentCreate:
-    pass
-
-
-@view(Parent, "Save", exclude=["children"])
-class ParentSave:
-    pass
-
-
-@view(Parent, "Update", exclude=["children"])
-class ParentUpdate:
-    name: Unset[str] = UNSET
-    data: Unset[str] = UNSET
-
-
-@dataclass(handle_circular_refs=True)
-class Child:
+class UserOut(BaseModel):
     id: int
-    name: str
-    parent_id: int
-    parent: Unset[Parent] = UNSET
-
-    # Child views
-    Create: ClassVar[Type["ChildCreate"]]
-    Save: ClassVar[Type["ChildSave"]]
-    Update: ClassVar[Type["ChildUpdate"]]
+    email: str
+    name: str = ""
 
 
-@view(Child, "Create", exclude=["id", "parent"])
-class ChildCreate:
-    pass
-
-
-@view(Child, "Save", exclude=["parent"])
-class ChildSave:
-    pass
-
-
-@view(Child, "Update", exclude=["parent"])
-class ChildUpdate:
-    name: Unset[str] = UNSET
-    parent_id: Unset[int] = UNSET
-
-
-resolve_types(Parent, globals(), locals())
-
-
-class ParentDbDm(DbDm):
-    model_db = ParentDB
-    model = Parent
-    model_create = Parent.Create
-    model_save = Parent.Save
-    model_update = Parent.Update
+class UserCRUD(CRUD[UserTable, UserOut]):
+    model_db = UserTable
+    model_create = UserCreate
+    model_update = UserUpdate
     key = "id"
-    index_elements = ["id"]
-    joinedload = {"children": lambda m: sa.orm.joinedload(m.children)}
 
 
-class ChildDbDm(DbDm):
-    model_db = ChildDB
-    model = Child
-    model_create = Child.Create
-    model_save = Child.Save
-    model_update = Child.Update
-    key = "id"
-    index_elements = ["id"]
-    joinedload = {"parent": lambda m: sa.orm.joinedload(m.parent)}
-
-
-async def example(engine):
-    engine = create_async_engine(...)
-
-    async with engine.begin() as conn:
-        await conn.run_sync(BaseDB.metadata.create_all)
-
+async def main() -> None:
+    engine = create_async_engine("postgresql+asyncpg://user:pass@localhost/db")
     bind_engine(engine)
 
-    parent = await ParentDbDm.create(Parent.Create(name=f"Parent_{i}", data="data"))
+    created = await UserCRUD.create(
+        UserCreate(email="alice@example.com", name="Alice"),
+        returning=True,
+    )
 
-    # parents: list[Parent]
-    total, parents = await ParentDbDm.get_many()
+    user = await UserCRUD.get(created.id, raise_not_found=True)
+    updated = await UserCRUD.update(
+        UserUpdate(id=user.id, name="Алиса"),
+        returning=True,
+    )
+    await UserCRUD.delete(updated.id)
 
-    # parents: list[Parent]
-    total, parents = await ParentDbDm.get_many(page_size=1)
+    await engine.dispose()
 
-    # parents: list[Parent]
-    total, parents = await ParentDbDm.get_many(page_size=1, page=2)
 
-    # parent: Parent
-    parent = await ParentDbDm.get(1)
-
-    # parent: Parent
-    parent = await ParentDbDm.get(1, joinedload={"children": True})
-
-    # parent: Parent
-    parent = await ParentDbDm.save(parent.Save())
-
-    # parent: Parent
-    parent = await ParentDbDm.update(Parent.Update(id=1, data="new data"), key="id")
-
-    await ParentDbDm.delete(1)
-
-    # child : Child 
-    child = await ChildDbDm.create(Child.Create(name=f"Child_{i}", parent_id=i))
-
-    # parent: Parent
-    parent = await ParentDbDm.get(1, joinedload={"children": True})
+asyncio.run(main())
 ```
+
+## Выборка списка
+
+```python
+from pgcrud import OrderBy
+
+total, users = await UserCRUD.get_many(
+    page=1,
+    page_size=20,
+    order_by=OrderBy(by="id", order="desc"),
+    where=UserCRUD._table.c.name != "",
+)
+```
+
+`get_many` возвращает кортеж `(total, rows)`.
+Также поддерживается keyset-пагинация через `cursor=...` (вместе с `order_by` и `page_size`).
+
+## Связи (joinedload)
+
+```python
+from sqlalchemy import ForeignKey
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+
+class PostTable(Base):
+    __tablename__ = "posts"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    title: Mapped[str] = mapped_column(String(100), default="")
+
+    author: Mapped[UserTable] = relationship()
+
+
+class PostOut(BaseModel):
+    id: int
+    user_id: int
+    title: str = ""
+
+
+class PostWithAuthor(PostOut):
+    author: UserOut | None = None
+
+
+class PostCRUD(CRUD[PostTable, PostOut]):
+    model_db = PostTable
+    key = "id"
+
+
+post = await PostCRUD.get(
+    1,
+    joinedload=["author"],
+    model=PostWithAuthor,
+    raise_not_found=True,
+)
+```
+
+Для коллекций используется стратегия `selectin` (можно указать явно: `joinedload={"posts": "selectin"}`).
+
+## Транзакции
+
+```python
+from pgcrud.db import transaction
+
+async with transaction():
+    await UserCRUD.create(UserCreate(email="a@example.com", name="A"))
+    await UserCRUD.create(UserCreate(email="b@example.com", name="B"))
+```
+
+Вложенные `transaction()` используют savepoint, поэтому ошибку во вложенном блоке можно обработать и продолжить внешнюю транзакцию.

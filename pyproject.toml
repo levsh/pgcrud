@@ -1,52 +1,105 @@
-[tool.poetry]
-name = "dbdm"
+[project]
+name = "pgcrud"
 version = "0.1.0"
-description = ""
-authors = ["Roman Koshel <roma.koshel@gmail.com>"]
-license = "MIT"
-readme = "README.md"
-keywords = []
-packages = [{ include = "dbdm" }]
-classifiers = [
-    "Development Status :: 3 - Alpha",
-    "Programming Language :: Python",
-    "Programming Language :: Python :: 3 :: Only",
-    "Topic :: Software Development :: Libraries :: Python Modules",
-    "Topic :: Utilities",
-    "License :: OSI Approved :: MIT License",
+requires-python = ">=3.12"
+dependencies = [
+    "asyncpg>=0.29",
+    "pydantic>=2.13.4",
+    "sqlalchemy[asyncio]>=2.0",
 ]
 
-[tool.poetry.dependencies]
-python = ">=3.11, <4.0"
-asyncpg = "*"
-sqlalchemy = { version="^2", extras=["asyncio"] }
+[dependency-groups]
+dev = [
+    "black>=24.0",
+    "docker>=7.1.0",
+    "mypy>=1.10",
+    "pylint>=3.2",
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24",
+    "pytest-timeout>=2.4.0",
+    "ruff>=0.5",
+    "uv>=0.12.0",
+]
 
-[tool.poetry.group.test.dependencies]
-coverage = "*"
-cwtch = { path = "../cwtch/" }
-docker = "*"
-greenlet = "*"
-pydantic = "^2"
-pylint = "*"
-pytest = "*"
-pytest_asyncio = "*"
-pytest_timeout = "*"
+[tool.setuptools]
+packages = ["pgcrud"]
 
-[tool.poetry.group.docs.dependencies]
-mkdocs = "*"
-mkdocs-material = "*"
-mkdocstrings = { extras = ["python"], version = "*" }
-
-[build-system]
-requires = ["poetry-core"]
-build-backend = "poetry.core.masonry.api"
+[tool.uv]
+default-groups = ["dev"]
 
 [tool.black]
 line-length = 120
+target-version = ["py312"]
+skip-string-normalization = false
 
 [tool.isort]
-indent = 4
-lines_after_imports = 2
-lines_between_types = 1
-src_paths = ["."]
 profile = "black"
+line_length = 120
+indent = 4
+src_paths = ["."]
+
+[tool.pylint.main]
+py-version = 3.12
+jobs = 4
+ignore = [".venv"]
+
+[tool.pylint.format]
+max-line-length = 120
+
+[tool.pylint.messages_control]
+disable = [
+  "broad-exception-caught",
+  "duplicate-code",
+  "missing-module-docstring",
+  "missing-function-docstring",
+  "missing-class-docstring",
+  "too-few-public-methods",
+  "too-many-instance-attributes",
+  "too-many-statements",
+  "too-many-positional-arguments",
+  "too-many-arguments",
+  "too-many-locals",
+  "too-many-nested-blocks",
+  "too-many-branches",
+  "too-many-public-methods",
+  "unused-argument",
+  "unused-variable",
+  "redefined-builtin",
+  "useless-import-alias",
+  "fixme"
+]
+
+[tool.pylint.design]
+max-args = 12
+max-positional-arguments = 12
+max-locals = 20
+max-returns = 6
+
+[tool.ruff]
+cache-dir = "/tmp/ruff_cache"
+target-version = "py312"
+line-length = 120
+exclude = [
+    ".venv",
+    ".git",
+    "__pycache__",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "N", "I", "W", "UP", "B", "SIM", "ARG", "S101"]
+ignore = ["ARG001", "ARG002", "ARG003", "ARG005", "B009", "N806", "N815", "SIM108"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/integration/*.py" = ["S101"]
+"tests/benchmark/*.py" = ["S101"]
+"tests/test_db.py" = ["S101", "SIM117"]
+"tests/test_crud.py" = ["S101"]
+
+[tool.mypy]
+cache_dir = "/tmp/mypy_cache"
+python_version = "3.12"
+strict = true
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+cache_dir = "/tmp/pytest_cache"
